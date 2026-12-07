@@ -1,1 +1,5 @@
-streamlit\npandas\nplotly\nscikit-learn\n
+streamlit\npandas\nplotly\nscikit-streamlit
+pandas
+numpy
+plotly
+scikit-learnlearn\n
