@@ -5,6 +5,81 @@ from sklearn.linear_model import LinearRegression
 from sklearn.metrics import r2_score, mean_absolute_error
 
 st.set_page_config(page_title="Waste Predictive Model", page_icon="♻️", layout="wide")
+
+# --------- ECO GREEN DESIGN ---------
+
+st.markdown("""
+<style>
+.stApp {
+    background: linear-gradient(135deg, #e8f5e9, #f1f8e9, #ffffff);
+}
+
+[data-testid="stHeader"] {
+    background: transparent;
+}
+
+.block-container {
+    padding-top: 2rem;
+    padding-bottom: 3rem;
+}
+
+h1, h2, h3 {
+    color: #216b45 !important;
+    font-weight: 700 !important;
+}
+
+[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #d9f0df, #eff8ef);
+    border-right: 1px solid #c5e3ce;
+}
+
+[data-testid="stMetric"] {
+    background: white;
+    border: 1px solid #cce5d2;
+    border-radius: 18px;
+    padding: 18px;
+    box-shadow: 0 4px 12px rgba(40,100,60,0.07);
+}
+
+[data-testid="stMetricValue"] {
+    color: #23834f;
+}
+
+.stButton > button,
+.stFormSubmitButton > button,
+.stDownloadButton > button {
+    background: linear-gradient(135deg, #43a66b, #176b43);
+    color: white !important;
+    border: none;
+    border-radius: 14px;
+    padding: 10px 18px;
+    font-weight: bold;
+}
+
+.stButton > button:hover {
+    background: #145c38;
+    color: white !important;
+}
+
+[data-testid="stDataFrame"] {
+    border-radius: 15px;
+    overflow: hidden;
+}
+
+div[data-baseweb="select"] > div {
+    border-radius: 12px;
+}
+
+div[data-baseweb="input"] > div {
+    border-radius: 12px;
+}
+
+hr {
+    border-color: #cce5d2;
+}
+</style>
+""", unsafe_allow_html=True)
+
 st.title("♻️ Waste Predictive Model")
 st.caption("ระบบบันทึก วิเคราะห์ และพยากรณ์ปริมาณขยะภายในโรงเรียน")
 
