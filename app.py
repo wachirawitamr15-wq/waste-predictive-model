@@ -1,4 +1,5 @@
 import io
+import re
 import pandas as pd
 import numpy as np
 import plotly.express as px
@@ -70,14 +71,13 @@ def fix_location(value):
     if "สวัสดิการ" in s or "welfare" in s:
         return "ร้านสวัสดิการ"
     return str(value).strip() if s else ""
-
-
 def fix_waste_type(value):
     s = txt(value)
-    if "plastic" in s or "พลาสติก" in s:
-        return "ขยะพลาสติก"
+    # ตรวจคำว่า "ขวด" ก่อน "พลาสติก" เพื่อไม่ให้ขวดน้ำถูกจัดเป็นพลาสติกทั่วไป
     if "ขวด" in s or "bottle" in s:
         return "ขวดน้ำพลาสติก"
+    if "plastic" in s or "พลาสติก" in s:
+        return "ขยะพลาสติก"
     if "paper" in s or "กระดาษ" in s:
         return "ขยะกระดาษ"
     return str(value).strip() if s else ""
@@ -90,7 +90,7 @@ def clean_data(df):
     df = df[["ครั้งที่", "วันที่", "จุดทิ้ง", "ประเภทขยะ", "ปริมาณ (kg)"]].copy()
     df["วันที่"] = df["วันที่"].apply(fix_date)
     df["จุดทิ้ง"] = df["จุดทิ้ง"].apply(fix_location)
-    df["ประเภทขยะ"] = df["ประเภทขยะ"].apply(fix_waste)
+    df["ประเภทขยะ"] = df["ประเภทขยะ"].apply(fix_waste_type)
     df["ปริมาณ (kg)"] = pd.to_numeric(df["ปริมาณ (kg)"], errors="coerce")
     df = df.dropna(subset=["ปริมาณ (kg)"])
     df = df[df["จุดทิ้ง"].astype(str).str.len() > 0]
@@ -283,7 +283,6 @@ def parse_image(file):
         raise ValueError("อ่านข้อความจากภาพได้ แต่ยังจับคู่จุดทิ้ง ประเภทขยะ และปริมาณไม่ได้ กรุณาใช้ภาพตารางที่ชัดเจน หรือกรอกข้อมูลในเมนู 'บันทึกข้อมูล'")
     return clean_data(pd.DataFrame(rows)), raw_text
 
-
 def pdf_report(data):
     if not PDF_OK:
         raise ValueError("กรุณาเพิ่ม reportlab ใน requirements.txt")
@@ -322,7 +321,9 @@ def pdf_report(data):
     doc.build(story)
     buffer.seek(0)
     return buffer.getvalue()
-    st.title("♻️ Waste Predictive Model")
+
+
+st.title("♻️ Waste Predictive Model")
 st.caption("ระบบวิเคราะห์และพยากรณ์ปริมาณขยะจากข้อมูลที่นำเข้า")
 
 if "waste_data" not in st.session_state:
@@ -495,3 +496,5 @@ if not data.empty:
                                data=data.to_csv(index=False).encode("utf-8-sig"),
                                file_name="waste_data.csv", mime="text/csv")
     
+
+
