@@ -60,6 +60,8 @@ def fix_location(value):
     if "สวัสดิการ" in s or "welfare" in s:
         return "ร้านสวัสดิการ"
     return str(value).strip() if s else ""
+
+
 def fix_waste(value):
     s = txt(value)
     if "plastic" in s or "พลาสติก" in s:
@@ -85,6 +87,8 @@ def clean_data(df):
     df = df[df["ประเภทขยะ"].isin(WASTES)]
     df["ครั้งที่"] = df["ครั้งที่"].fillna("ไม่ระบุ").astype(str).str.replace(r"\.0$", "", regex=True)
     return df.reset_index(drop=True)
+
+
 def parse_excel(file):
     book = pd.ExcelFile(file)
     all_rows = []
@@ -149,7 +153,8 @@ def parse_excel(file):
                                 "จุดทิ้ง": location, "ประเภทขยะ": waste,
                                 "ปริมาณ (kg)": float(q)
                             })
-data = clean_data(pd.DataFrame(all_rows))
+
+    data = clean_data(pd.DataFrame(all_rows))
     if date_lookup and not data.empty:
         def map_date(row):
             key = str(row["ครั้งที่"]).replace(".0", "").strip()
@@ -254,6 +259,8 @@ def pdf_report(data):
     doc.build(story)
     buffer.seek(0)
     return buffer.getvalue()
+
+
 st.title("♻️ Waste Predictive Model")
 st.caption("ระบบวิเคราะห์และพยากรณ์ปริมาณขยะจากข้อมูลที่นำเข้า")
 
@@ -416,8 +423,3 @@ if not data.empty:
     st.sidebar.download_button("ดาวน์โหลดข้อมูล CSV",
                                data=data.to_csv(index=False).encode("utf-8-sig"),
                                file_name="waste_data.csv", mime="text/csv")
-
-
-
-
-
