@@ -208,9 +208,7 @@ def parse_excel(file):
             return date_lookup.get(key, row["วันที่"])
         data["วันที่"] = data.apply(map_date, axis=1)
     return data
-
-
-def parse_csv(file):
+    def parse_csv(file):
     frame = pd.read_csv(file)
     cols = frame.columns
     r = find_col(cols, ["ครั้งที่", "รอบ", "round"])
@@ -265,7 +263,9 @@ def parse_pdf(file):
     if not rows:
         raise ValueError("ไม่พบตารางข้อมูลใน PDF หรือ PDF เป็นภาพสแกน")
     return clean_data(pd.DataFrame(rows))
-    def _number_from_ocr(text):
+
+
+def _number_from_ocr(text):
     """แปลงตัวเลข OCR เป็นจำนวนกิโลกรัม"""
     value = (text or "").strip().replace(",", ".").replace(" ", "")
     value = re.sub(r"[^0-9.]", "", value)
@@ -595,5 +595,4 @@ if not data.empty:
     st.sidebar.download_button("ดาวน์โหลดข้อมูล CSV",
                                data=data.to_csv(index=False).encode("utf-8-sig"),
                                file_name="waste_data.csv", mime="text/csv")
-
     
