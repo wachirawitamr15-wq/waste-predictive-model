@@ -69,8 +69,8 @@ def fix_location(value):
     if "สวัสดิการ" in s or "welfare" in s:
         return "ร้านสวัสดิการ"
     return str(value).strip() if s else ""
-    def fix_waste(value):
-    s = txt(value)
+    def ชื่อฟังก์ชัน(...):
+        s = txt(value)
     if "plastic" in s or "พลาสติก" in s:
         return "ขยะพลาสติก"
     if "ขวด" in s or "bottle" in s:
