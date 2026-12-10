@@ -12,6 +12,15 @@ except Exception:
     pdfplumber = None
 
 try:
+    from PIL import Image
+    import pytesseract
+    OCR_OK = True
+except Exception:
+    Image = None
+    pytesseract = None
+    OCR_OK = False
+
+try:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -60,9 +69,7 @@ def fix_location(value):
     if "สวัสดิการ" in s or "welfare" in s:
         return "ร้านสวัสดิการ"
     return str(value).strip() if s else ""
-
-
-def fix_waste(value):
+    def fix_waste(value):
     s = txt(value)
     if "plastic" in s or "พลาสติก" in s:
         return "ขยะพลาสติก"
@@ -186,7 +193,6 @@ def parse_csv(file):
                                  "ปริมาณ (kg)": q})
     return clean_data(pd.DataFrame(rows))
 
-
 def parse_pdf(file):
     if pdfplumber is None:
         raise ValueError("ไม่มี pdfplumber ในระบบ กรุณาเพิ่ม pdfplumber ใน requirements.txt")
@@ -219,6 +225,60 @@ def parse_pdf(file):
     if not rows:
         raise ValueError("ไม่พบตารางข้อมูลใน PDF หรือ PDF เป็นภาพสแกน")
     return clean_data(pd.DataFrame(rows))
+
+
+def parse_image(file):
+    """อ่านข้อความจากภาพตาราง โดยคาดว่าแต่ละแถวมีจุดทิ้งและประเภทขยะอยู่ในแถวเดียวกัน"""
+    if not OCR_OK:
+        raise ValueError("ระบบอ่านภาพยังไม่พร้อม กรุณาตรวจสอบ requirements.txt และ packages.txt")
+
+    image = Image.open(file).convert("RGB")
+    try:
+        raw_text = pytesseract.image_to_string(image, lang="tha+eng", config="--psm 6")
+    except Exception as exc:
+        raise ValueError("อ่านภาพไม่สำเร็จ กรุณาตรวจสอบว่าติดตั้ง Tesseract ภาษาไทยแล้ว: " + str(exc))
+
+    rows = []
+    for line in raw_text.splitlines():
+        line = " ".join(line.split())
+        if not line:
+            continue
+        location = fix_location(line)
+        if location not in LOCATIONS:
+            continue
+
+        # ตรวจประเภทขยะ โดยตรวจคำว่า 'ขวด' ก่อนคำว่า 'พลาสติก'
+        waste = None
+        lower_line = line.lower()
+        if "ขวด" in line or "bottle" in lower_line:
+            waste = WASTES[1]
+        elif "กระดาษ" in line or "paper" in lower_line:
+            waste = WASTES[2]
+        elif "พลาสติก" in line or "plastic" in lower_line:
+            waste = WASTES[0]
+        if waste is None:
+            continue
+
+        numbers = re.findall(r"(?<![A-Za-z])\d+(?:[.,]\d+)?", line)
+        if not numbers:
+            continue
+        quantity = pd.to_numeric(numbers[-1].replace(",", "."), errors="coerce")
+        if pd.isna(quantity):
+            continue
+
+        round_match = re.search(r"(?:ครั้งที่|ครั้ง|รอบ)\s*[:：]?\s*(\d+)", line)
+        round_no = round_match.group(1) if round_match else "ไม่ระบุ"
+        date_match = re.search(r"(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})", line)
+        date_value = fix_date(date_match.group(1)) if date_match else pd.NaT
+        rows.append({
+            "ครั้งที่": round_no, "วันที่": date_value,
+            "จุดทิ้ง": location, "ประเภทขยะ": waste,
+            "ปริมาณ (kg)": float(quantity)
+        })
+
+    if not rows:
+        raise ValueError("อ่านข้อความจากภาพได้ แต่ยังจับคู่จุดทิ้ง ประเภทขยะ และปริมาณไม่ได้ กรุณาใช้ภาพตารางที่ชัดเจน หรือกรอกข้อมูลในเมนู 'บันทึกข้อมูล'")
+    return clean_data(pd.DataFrame(rows)), raw_text
 
 
 def pdf_report(data):
@@ -259,9 +319,7 @@ def pdf_report(data):
     doc.build(story)
     buffer.seek(0)
     return buffer.getvalue()
-
-
-st.title("♻️ Waste Predictive Model")
+    st.title("♻️ Waste Predictive Model")
 st.caption("ระบบวิเคราะห์และพยากรณ์ปริมาณขยะจากข้อมูลที่นำเข้า")
 
 if "waste_data" not in st.session_state:
@@ -278,12 +336,22 @@ data = st.session_state.waste_data
 
 if menu == "นำเข้าไฟล์":
     st.header("นำเข้าข้อมูล")
-    uploaded = st.file_uploader("เลือกไฟล์ Excel, CSV หรือ PDF", type=["xlsx", "xls", "csv", "pdf"])
+    st.caption("รองรับรูปภาพ JPG/PNG, Excel, CSV และ PDF")
+    uploaded = st.file_uploader(
+        "เลือกรูปภาพหรือตารางข้อมูลขยะ",
+        type=["jpg", "jpeg", "png", "xlsx", "xls", "csv", "pdf"]
+    )
     if uploaded is not None:
         try:
-            if uploaded.name.lower().endswith((".xlsx", ".xls")):
+            filename = uploaded.name.lower()
+            if filename.endswith((".jpg", ".jpeg", ".png")):
+                parsed, ocr_text = parse_image(uploaded)
+                with st.expander("อ่านข้อความที่ระบบตรวจพบจากรูปภาพ"):
+                    st.text(ocr_text if ocr_text.strip() else "ไม่พบข้อความ")
+                st.warning("โปรดตรวจสอบตารางข้อมูลที่อ่านได้ก่อนนำไปใช้ เพราะ OCR อาจอ่านตัวเลขหรือภาษาไทยคลาดเคลื่อนได้")
+            elif filename.endswith((".xlsx", ".xls")):
                 parsed = parse_excel(uploaded)
-            elif uploaded.name.lower().endswith(".csv"):
+            elif filename.endswith(".csv"):
                 parsed = parse_csv(uploaded)
             else:
                 parsed = parse_pdf(uploaded)
@@ -423,3 +491,4 @@ if not data.empty:
     st.sidebar.download_button("ดาวน์โหลดข้อมูล CSV",
                                data=data.to_csv(index=False).encode("utf-8-sig"),
                                file_name="waste_data.csv", mime="text/csv")
+    
