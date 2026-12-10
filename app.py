@@ -60,6 +60,7 @@ def fix_date(value):
     return d
 
 
+
 def fix_location(value):
     s = txt(value)
     if "โรงอาหาร" in s or "canteen" in s:
@@ -69,15 +70,17 @@ def fix_location(value):
     if "สวัสดิการ" in s or "welfare" in s:
         return "ร้านสวัสดิการ"
     return str(value).strip() if s else ""
-    def ชื่อฟังก์ชัน(...):
-        s = txt(value)
+
+
+def fix_waste_type(value):
+    s = txt(value)
     if "plastic" in s or "พลาสติก" in s:
         return "ขยะพลาสติก"
     if "ขวด" in s or "bottle" in s:
         return "ขวดน้ำพลาสติก"
     if "paper" in s or "กระดาษ" in s:
         return "ขยะกระดาษ"
-    return str(value).strip()
+    return str(value).strip() if s else ""
 
 
 def clean_data(df):
