@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -53,8 +52,8 @@ st.caption("ระบบบันทึก วิเคราะห์ และ
 
 POINTS = [
     "โรงอาหาร",
-    "ร้านค้าสวัสดิการ",
-    "หน้าอาคารเรียนคลองเขม้า"
+    "หน้าอาคารเรียนคลองเขม้า",
+    "ร้านค้าสวัสดิการ"
 ]
 
 COLUMNS = [
@@ -125,8 +124,8 @@ def clean_header(value):
     value = re.sub(r"[\s_\-()（）\[\]]+", "", value)
     return value
 
-def standardize_columns(df):
 
+def standardize_columns(df):
     df = df.copy()
     rename = {}
 
@@ -145,29 +144,164 @@ def standardize_columns(df):
 
     return df.rename(columns=rename)
 
+
+def identify_waste_type(value):
+    name = clean_header(value)
+
+    # ตรวจขวดน้ำก่อนพลาสติก เพราะคำว่า "ขวดน้ำพลาสติก"
+    # มีคำว่า "พลาสติก" อยู่ด้วย
+    if any(x in name for x in ["bottle", "ขวดน้ำพลาสติก", "ขวดพลาสติก"]):
+        return "bottle"
+    if any(x in name for x in ["paper", "ขยะกระดาษ", "กระดาษ"]):
+        return "paper"
+    if any(x in name for x in ["plastic", "ขยะพลาสติก", "พลาสติก"]):
+        return "plastic"
+    if any(x in name for x in ["other", "ขยะอื่น", "อื่นๆ", "อื่นๆ"]):
+        return "other"
+
+    return None
+
+
+def identify_location(value):
+    name = clean_header(value)
+
+    if "โรงอาหาร" in name:
+        return "โรงอาหาร"
+    if "คลองเขม้า" in name or ("อาคาร" in name and "เรียน" in name):
+        return "หน้าอาคารเรียนคลองเขม้า"
+    if "สวัสดิการ" in name:
+        return "ร้านค้าสวัสดิการ"
+
+    # รองรับชื่อจุดเก็บข้อมูลที่ผู้ใช้กำหนดเอง
+    text = str(value).strip()
+    if text and text.lower() != "nan":
+        return text
+
+    return None
+
+
+# =========================
+# READ GROUPED / TWO-ROW EXCEL TABLE
+# =========================
+
+def read_grouped_excel_table(raw):
+    """
+    รองรับ Excel ที่มีหัวตาราง 2 ชั้น เช่น
+    แถวบน: ครั้งที่ | ขยะพลาสติก | ขวดน้ำพลาสติก | ขยะกระดาษ
+    แถวล่าง:          โรงอาหาร / หน้าอาคาร / ร้านสวัสดิการ
+    """
+    if raw is None or raw.empty or len(raw.index) < 3:
+        return None
+
+    raw = raw.dropna(axis=1, how="all").dropna(axis=0, how="all")
+    if raw.empty or raw.shape[1] < 4:
+        return None
+
+    header_row = None
+    for r in range(min(10, len(raw.index) - 1)):
+        found_types = set()
+        for value in raw.iloc[r].tolist():
+            waste_type = identify_waste_type(value)
+            if waste_type:
+                found_types.add(waste_type)
+
+        if len(found_types) >= 2:
+            header_row = r
+            break
+
+    if header_row is None or header_row + 1 >= len(raw.index):
+        return None
+
+    # เติมชื่อประเภทขยะที่ Excel รวมเซลล์ไว้ทางซ้าย
+    group_names = []
+    current_group = None
+    for value in raw.iloc[header_row].tolist():
+        detected = identify_waste_type(value)
+        if detected:
+            current_group = detected
+        group_names.append(current_group)
+
+    location_row = raw.iloc[header_row + 1].tolist()
+    column_map = []
+
+    for col_index in range(1, raw.shape[1]):
+        waste_type = group_names[col_index]
+        location = identify_location(location_row[col_index])
+
+        if waste_type and location:
+            column_map.append((col_index, waste_type, location))
+
+    # ต้องพบคอลัมน์ข้อมูลอย่างน้อย 4 ช่อง จึงถือว่าเป็นตารางแบบนี้
+    if len(column_map) < 4:
+        return None
+
+    result = []
+
+    for row_index in range(header_row + 2, len(raw.index)):
+        round_value = pd.to_numeric(
+            pd.Series([raw.iloc[row_index, 0]]),
+            errors="coerce"
+        ).iloc[0]
+
+        if pd.isna(round_value):
+            continue
+
+        by_location = {}
+
+        for col_index, waste_type, location in column_map:
+            value = pd.to_numeric(
+                pd.Series([raw.iloc[row_index, col_index]]),
+                errors="coerce"
+            ).iloc[0]
+
+            if pd.isna(value):
+                continue
+
+            if location not in by_location:
+                by_location[location] = {
+                    "ครั้งที่": int(round_value),
+                    "วันที่": pd.NaT,
+                    "จุดทิ้งขยะ": location,
+                    "plastic": 0.0,
+                    "bottle": 0.0,
+                    "paper": 0.0,
+                    "other": 0.0
+                }
+
+            by_location[location][waste_type] = float(value)
+
+        result.extend(by_location.values())
+
+    if not result:
+        raise ValueError(
+            "พบหัวตารางแล้ว แต่ไม่พบข้อมูลตัวเลขใต้หัวตาราง "
+            "กรุณาตรวจสอบแถวข้อมูลใน Excel"
+        )
+
+    return pd.DataFrame(result, columns=COLUMNS)
+
+
 # =========================
 # DATA PREPARATION
 # =========================
 
 def prepare_data(raw):
-
     df = standardize_columns(raw)
 
-    # Remove completely empty columns and rows
     df = df.dropna(axis=1, how="all")
     df = df.dropna(axis=0, how="all")
 
     if df.empty:
         raise ValueError("ไม่พบข้อมูลในไฟล์")
 
-    # Find date column automatically
+    # ค้นหาคอลัมน์วันที่ หากไม่มีจะอนุญาตให้ใช้เลขครั้งแทน
     if "วันที่" not in df.columns:
         for col in df.columns:
             if "date" in clean_header(col) or "วัน" in str(col):
                 df = df.rename(columns={col: "วันที่"})
                 break
 
-    # Find location column automatically
+    # ค้นหาคอลัมน์สถานที่
     if "จุดทิ้งขยะ" not in df.columns:
         for col in df.columns:
             name = clean_header(col)
@@ -178,19 +312,7 @@ def prepare_data(raw):
                 df = df.rename(columns={col: "จุดทิ้งขยะ"})
                 break
 
-    # Date is essential
-    if "วันที่" not in df.columns:
-        raise ValueError(
-            "ไม่พบคอลัมน์วันที่ กรุณาตรวจสอบข้อมูลในไฟล์"
-        )
-
-    # Location is essential
-    if "จุดทิ้งขยะ" not in df.columns:
-        raise ValueError(
-            "ไม่พบคอลัมน์จุดทิ้งขยะ กรุณาตรวจสอบข้อมูลในไฟล์"
-        )
-
-    # Find generic quantity column
+    # ค้นหาคอลัมน์ปริมาณแบบทั่วไป
     if "ปริมาณ" not in df.columns:
         for col in df.columns:
             name = clean_header(col)
@@ -201,8 +323,10 @@ def prepare_data(raw):
                 df = df.rename(columns={col: "ปริมาณ"})
                 break
 
-    # Long format: date, location, waste type, quantity
+    # Long format: ครั้งที่/วันที่, สถานที่, ประเภทขยะ, ปริมาณ
     if "ประเภทขยะ" in df.columns and "ปริมาณ" in df.columns:
+        if "จุดทิ้งขยะ" not in df.columns:
+            raise ValueError("ไม่พบคอลัมน์จุดทิ้งขยะ")
 
         type_map = {
             "plastic": "plastic",
@@ -213,13 +337,15 @@ def prepare_data(raw):
             "ขวดพลาสติก": "bottle",
             "paper": "paper",
             "ขยะกระดาษ": "paper",
-            "กระดาษ": "paper"
+            "กระดาษ": "paper",
+            "other": "other",
+            "อื่นๆ": "other",
+            "อื่น ๆ": "other"
         }
 
         df["ประเภทขยะ"] = (
             df["ประเภทขยะ"].astype(str).str.strip().str.lower()
         )
-
         df["ประเภทขยะ"] = df["ประเภทขยะ"].map(
             lambda x: type_map.get(x, "other")
         )
@@ -229,72 +355,97 @@ def prepare_data(raw):
             errors="coerce"
         )
 
-        df["วันที่"] = pd.to_datetime(
-            df["วันที่"], errors="coerce", dayfirst=True
-        )
+        if "ครั้งที่" not in df.columns:
+            df["ครั้งที่"] = range(1, len(df) + 1)
 
-        df["จุดทิ้งขยะ"] = (
-            df["จุดทิ้งขยะ"].astype(str).str.strip()
-        )
+        if "วันที่" in df.columns:
+            date_values = df["วันที่"].replace("", pd.NA)
+            parsed_dates = pd.to_datetime(
+                date_values, errors="coerce", dayfirst=True
+            )
+            # ถ้ามีวันที่กรอกไว้แต่แปลงไม่ได้ ให้แจ้งเตือน
+            invalid_date = date_values.notna() & parsed_dates.isna()
+            if invalid_date.any():
+                raise ValueError("พบวันที่ที่ไม่ถูกต้อง")
+            df["วันที่"] = parsed_dates
+        else:
+            df["วันที่"] = pd.NaT
 
-        if df[["วันที่", "จุดทิ้งขยะ", "ปริมาณ"]].isna().any().any():
-            raise ValueError("พบข้อมูลวันที่ สถานที่ หรือปริมาณที่ไม่ถูกต้อง")
+        df["จุดทิ้งขยะ"] = df["จุดทิ้งขยะ"].astype(str).str.strip()
+
+        if df[["จุดทิ้งขยะ", "ปริมาณ"]].isna().any().any():
+            raise ValueError("พบข้อมูลสถานที่หรือปริมาณที่ไม่ถูกต้อง")
 
         if (df["ปริมาณ"] < 0).any():
             raise ValueError("ปริมาณขยะต้องไม่ติดลบ")
 
+        # ถ้าไม่มีวันที่จริง ให้ใช้เลขครั้งและสถานที่เป็น index
+        # เพื่อไม่ให้ pivot_table ตัดแถวที่วันที่เป็นค่าว่างทิ้ง
+        if df["วันที่"].notna().any():
+            index_columns = ["ครั้งที่", "วันที่", "จุดทิ้งขยะ"]
+        else:
+            index_columns = ["ครั้งที่", "จุดทิ้งขยะ"]
+
         df = df.pivot_table(
-            index=["วันที่", "จุดทิ้งขยะ"],
+            index=index_columns,
             columns="ประเภทขยะ",
             values="ปริมาณ",
             aggfunc="sum",
             fill_value=0
         ).reset_index()
-
         df.columns.name = None
 
-    # Wide format
+        if "วันที่" not in df.columns:
+            df["วันที่"] = pd.NaT
+
+    # Wide format: หนึ่งแถวต่อหนึ่งจุดเก็บข้อมูล
     else:
+        if "จุดทิ้งขยะ" not in df.columns:
+            raise ValueError("ไม่พบคอลัมน์จุดทิ้งขยะ")
 
         for col in ["plastic", "bottle", "paper", "other"]:
             if col not in df.columns:
                 df[col] = 0
 
-        # Generic quantity without waste type
         if "ปริมาณ" in df.columns and not any(
-            col in raw.columns
-            for col in ["plastic", "bottle", "paper", "other"]
+            col in df.columns for col in ["plastic", "bottle", "paper"]
         ):
             df["other"] = pd.to_numeric(
                 df["ปริมาณ"].astype(str).str.replace(",", ""),
                 errors="coerce"
             )
 
-    # Add sequence if missing
-    if "ครั้งที่" not in df.columns:
-        df["ครั้งที่"] = range(1, len(df) + 1)
+        if "ครั้งที่" not in df.columns:
+            df["ครั้งที่"] = range(1, len(df) + 1)
 
-    # Convert date
-    df["วันที่"] = pd.to_datetime(
-        df["วันที่"],
-        errors="coerce",
-        dayfirst=True
+        if "วันที่" not in df.columns:
+            df["วันที่"] = pd.NaT
+
+    # ตรวจสอบและจัดรูปแบบข้อมูลร่วมกัน
+    df["ครั้งที่"] = pd.to_numeric(df["ครั้งที่"], errors="coerce")
+    if df["ครั้งที่"].isna().any():
+        raise ValueError("พบเลขครั้งที่ไม่ถูกต้อง")
+
+    df["ครั้งที่"] = df["ครั้งที่"].astype(int)
+
+    date_values = df["วันที่"].replace("", pd.NA)
+    parsed_dates = pd.to_datetime(
+        date_values, errors="coerce", dayfirst=True
     )
+    invalid_date = date_values.notna() & parsed_dates.isna()
+    if invalid_date.any():
+        raise ValueError("พบวันที่ที่ไม่ถูกต้อง")
+    df["วันที่"] = parsed_dates
 
-    # Clean location
-    df["จุดทิ้งขยะ"] = (
-        df["จุดทิ้งขยะ"].astype(str).str.strip()
-    )
+    df["จุดทิ้งขยะ"] = df["จุดทิ้งขยะ"].astype(str).str.strip()
 
-    # Convert quantities
     for col in ["plastic", "bottle", "paper", "other"]:
+        if col not in df.columns:
+            df[col] = 0
         df[col] = pd.to_numeric(
             df[col].astype(str).str.replace(",", ""),
             errors="coerce"
         ).fillna(0)
-
-    if df["วันที่"].isna().any():
-        raise ValueError("พบวันที่ที่ไม่ถูกต้อง")
 
     if (
         df["จุดทิ้งขยะ"].isna().any()
@@ -306,27 +457,37 @@ def prepare_data(raw):
     if (df[["plastic", "bottle", "paper", "other"]] < 0).any().any():
         raise ValueError("ปริมาณขยะต้องไม่ติดลบ")
 
-    df = df[COLUMNS].copy()
+    return df[COLUMNS].copy()
 
-    return df
 
 # =========================
 # READ EXCEL
 # =========================
 
 def read_excel_file(file):
-
     excel = pd.ExcelFile(file, engine="openpyxl")
     errors = []
 
     for sheet in excel.sheet_names:
         try:
-            df = pd.read_excel(
+            # อ่านแบบไม่มีหัวตารางก่อน เพื่อค้นหาหัวตาราง 2 ชั้น
+            raw_no_header = pd.read_excel(
                 excel,
-                sheet_name=sheet
+                sheet_name=sheet,
+                header=None
             )
 
-            return prepare_data(df)
+            grouped = read_grouped_excel_table(raw_no_header)
+            if grouped is not None:
+                return prepare_data(grouped)
+
+            # หากไม่ใช่ตาราง 2 ชั้น ให้อ่านรูปแบบเดิม
+            regular = pd.read_excel(
+                excel,
+                sheet_name=sheet,
+                header=0
+            )
+            return prepare_data(regular)
 
         except Exception as e:
             errors.append(f"{sheet}: {e}")
@@ -336,25 +497,20 @@ def read_excel_file(file):
         "\n".join(errors)
     )
 
+
 # =========================
 # READ CSV
 # =========================
 
 def read_csv_file(file):
-
     try:
-        raw = pd.read_csv(
-            file,
-            encoding="utf-8-sig"
-        )
+        raw = pd.read_csv(file, encoding="utf-8-sig")
     except UnicodeDecodeError:
         file.seek(0)
-        raw = pd.read_csv(
-            file,
-            encoding="cp874"
-        )
+        raw = pd.read_csv(file, encoding="cp874")
 
     return prepare_data(raw)
+
 
 # =========================
 # SIDEBAR
@@ -376,23 +532,19 @@ page = st.sidebar.radio(
 # =========================
 
 if page == "Dashboard":
-
     st.header("📊 Dashboard")
 
     df = st.session_state.records.copy()
 
     if df.empty:
         st.info("ยังไม่มีข้อมูล กรุณาบันทึกหรือนำเข้าข้อมูลก่อน")
-
     else:
-
         df["รวม"] = df[
             ["plastic", "bottle", "paper", "other"]
         ].sum(axis=1)
 
         c1, c2, c3 = st.columns(3)
-
-        c1.metric("จำนวนครั้งที่บันทึก", len(df))
+        c1.metric("จำนวนรายการข้อมูล", len(df))
         c2.metric("ปริมาณขยะรวม", f"{df['รวม'].sum():,.2f} kg")
         c3.metric("จุดเก็บข้อมูล", df["จุดทิ้งขยะ"].nunique())
 
@@ -420,59 +572,33 @@ if page == "Dashboard":
             color="ประเภทขยะ",
             text_auto=True
         )
-
         st.plotly_chart(fig, use_container_width=True)
 
         st.subheader("ข้อมูลทั้งหมด")
         st.dataframe(df, use_container_width=True)
+
 
 # =========================
 # MANUAL ENTRY
 # =========================
 
 elif page == "บันทึกข้อมูล":
-
     st.header("📝 บันทึกข้อมูลขยะ")
 
     with st.form("entry_form"):
-
-        number = st.number_input(
-            "ครั้งที่",
-            min_value=1,
-            step=1
-        )
-
+        number = st.number_input("ครั้งที่", min_value=1, step=1)
         date = st.date_input("วันที่")
 
-        point = st.selectbox(
-            "จุดทิ้งขยะ",
-            POINTS
-        )
+        point = st.selectbox("จุดทิ้งขยะ", POINTS)
 
-        plastic = st.number_input(
-            "ขยะพลาสติก (kg)",
-            min_value=0.0
-        )
-
-        bottle = st.number_input(
-            "ขวดน้ำพลาสติก (kg)",
-            min_value=0.0
-        )
-
-        paper = st.number_input(
-            "ขยะกระดาษ (kg)",
-            min_value=0.0
-        )
-
-        other = st.number_input(
-            "ขยะอื่น ๆ (kg)",
-            min_value=0.0
-        )
+        plastic = st.number_input("ขยะพลาสติก (kg)", min_value=0.0)
+        bottle = st.number_input("ขวดน้ำพลาสติก (kg)", min_value=0.0)
+        paper = st.number_input("ขยะกระดาษ (kg)", min_value=0.0)
+        other = st.number_input("ขยะอื่น ๆ (kg)", min_value=0.0)
 
         submit = st.form_submit_button("บันทึกข้อมูล")
 
         if submit:
-
             new = pd.DataFrame([{
                 "ครั้งที่": number,
                 "วันที่": pd.to_datetime(date),
@@ -487,23 +613,20 @@ elif page == "บันทึกข้อมูล":
                 [st.session_state.records, new],
                 ignore_index=True
             )
-
             st.success("บันทึกข้อมูลเรียบร้อยแล้ว")
+
 
 # =========================
 # IMPORT FILE
 # =========================
 
 elif page == "นำเข้าไฟล์":
-
     st.header("📂 นำเข้าข้อมูล")
 
-    st.write(
-        "รองรับไฟล์ Excel (.xlsx) และ CSV (.csv)"
-    )
-
+    st.write("รองรับไฟล์ Excel (.xlsx) และ CSV (.csv)")
     st.info(
-        "ระบบจะตรวจจับชื่อคอลัมน์และจัดรูปแบบข้อมูลให้อัตโนมัติ"
+        "รองรับทั้งตารางทั่วไป และ Excel ที่มีหัวตาราง 2 ชั้น "
+        "เช่น ตารางแยกประเภทขยะและจุดเก็บข้อมูล"
     )
 
     uploaded = st.file_uploader(
@@ -512,64 +635,54 @@ elif page == "นำเข้าไฟล์":
     )
 
     if uploaded:
-
         try:
-
             if uploaded.name.lower().endswith(".xlsx"):
                 imported = read_excel_file(uploaded)
-
             else:
                 imported = read_csv_file(uploaded)
 
             st.success("อ่านไฟล์สำเร็จ")
-
             st.subheader("ตัวอย่างข้อมูล")
             st.dataframe(imported, use_container_width=True)
 
             st.caption(
                 "หน่วยปริมาณขยะเป็น kg "
-                "กรุณาตรวจสอบข้อมูลก่อนยืนยันนำเข้า"
+                "หากไม่มีวันที่ ระบบจะใช้เลขครั้งในการเรียงลำดับข้อมูล"
             )
 
             if st.button("ยืนยันนำเข้าข้อมูล"):
-
                 st.session_state.records = pd.concat(
-                    [
-                        st.session_state.records,
-                        imported
-                    ],
+                    [st.session_state.records, imported],
                     ignore_index=True
                 )
-
                 st.success(
                     f"นำเข้าข้อมูลสำเร็จ {len(imported)} รายการ"
                 )
 
         except Exception as e:
-
             st.error(f"ไม่สามารถอ่านไฟล์ได้: {e}")
+
 
 # =========================
 # ANALYSIS & PREDICTION
 # =========================
 
 elif page == "วิเคราะห์และพยากรณ์":
-
     st.header("📈 วิเคราะห์และพยากรณ์ปริมาณขยะ")
 
     df = st.session_state.records.copy()
 
     if len(df) < 2:
-
         st.warning("ต้องมีข้อมูลอย่างน้อย 2 รายการจึงจะวิเคราะห์ได้")
-
     else:
-
         df["รวม"] = df[
             ["plastic", "bottle", "paper", "other"]
         ].sum(axis=1)
 
-        df = df.sort_values("วันที่").reset_index(drop=True)
+        # ใช้เลขครั้งเป็นหลัก หากไม่มีวันที่จริง
+        df = df.sort_values(
+            ["ครั้งที่", "จุดทิ้งขยะ"]
+        ).reset_index(drop=True)
 
         df["ลำดับ"] = range(1, len(df) + 1)
 
@@ -590,7 +703,6 @@ elif page == "วิเคราะห์และพยากรณ์":
 
         model = LinearRegression()
         model.fit(X, y)
-
         predicted = model.predict(X)
 
         fig.add_trace(
@@ -602,27 +714,21 @@ elif page == "วิเคราะห์และพยากรณ์":
             )
         )
 
-        st.plotly_chart(
-            fig,
-            use_container_width=True
-        )
+        st.plotly_chart(fig, use_container_width=True)
 
         r2 = r2_score(y, predicted)
         mae = mean_absolute_error(y, predicted)
 
         c1, c2 = st.columns(2)
-
         c1.metric("R²", f"{r2:.3f}")
         c2.metric("MAE", f"{mae:.2f} kg")
 
         next_number = len(df) + 1
-
         next_prediction = model.predict(
             pd.DataFrame({"ลำดับ": [next_number]})
         )[0]
 
         st.subheader("🔮 ผลการพยากรณ์")
-
         st.metric(
             "ปริมาณขยะที่คาดการณ์ในครั้งถัดไป",
             f"{max(0, next_prediction):.2f} kg"
@@ -633,22 +739,19 @@ elif page == "วิเคราะห์และพยากรณ์":
             "ไม่ใช่ค่าที่รับประกันว่าจะเกิดขึ้นจริง"
         )
 
+
 # =========================
 # RECOMMENDATIONS
 # =========================
 
 elif page == "คำแนะนำ":
-
     st.header("🌱 คำแนะนำในการจัดการขยะ")
 
     df = st.session_state.records
 
     if df.empty:
-
         st.info("กรุณาเพิ่มข้อมูลก่อน")
-
     else:
-
         totals = {
             "ขยะพลาสติก": df["plastic"].sum(),
             "ขวดน้ำพลาสติก": df["bottle"].sum(),
@@ -668,24 +771,22 @@ elif page == "คำแนะนำ":
                 "ควรลดการใช้พลาสติกแบบใช้ครั้งเดียว "
                 "และส่งเสริมการใช้ภาชนะที่นำกลับมาใช้ซ้ำ"
             )
-
         elif largest == "ขวดน้ำพลาสติก":
             st.write(
                 "ควรจัดจุดรวบรวมขวดน้ำพลาสติก "
                 "เพื่อส่งเข้าสู่กระบวนการรีไซเคิล"
             )
-
         elif largest == "ขยะกระดาษ":
             st.write(
                 "ควรส่งเสริมการใช้กระดาษอย่างประหยัด "
                 "และแยกกระดาษที่สามารถนำกลับมาใช้ใหม่ได้"
             )
-
         else:
             st.write(
                 "ควรตรวจสอบประเภทขยะอื่น ๆ "
                 "และจัดแยกตามประเภทเพื่อให้จัดการได้เหมาะสม"
             )
+
 
 # =========================
 # DOWNLOAD BACKUP
@@ -697,7 +798,6 @@ st.sidebar.subheader("💾 สำรองข้อมูล")
 backup = st.session_state.records.copy()
 
 if not backup.empty:
-
     csv_data = backup.to_csv(
         index=False,
         encoding="utf-8-sig"
@@ -716,7 +816,6 @@ if not backup.empty:
         excel_buffer,
         engine="openpyxl"
     ) as writer:
-
         backup.to_excel(
             writer,
             index=False,
@@ -729,8 +828,5 @@ if not backup.empty:
         file_name="waste_data.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
-
 else:
-
     st.sidebar.caption("ยังไม่มีข้อมูลสำหรับสำรอง")
-   
