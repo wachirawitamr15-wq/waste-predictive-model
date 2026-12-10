@@ -918,7 +918,7 @@ elif menu == "พยากรณ์ขยะ":
             go.Scatter(
                 x=daily["วันที่"],
                 y=daily["รวมขยะ (kg)"],
-                mode="l
+                mode="lines"
 import streamlit as st
 import pandas as pd
 import plotly.express as px
