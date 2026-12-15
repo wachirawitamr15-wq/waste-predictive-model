@@ -107,7 +107,7 @@ def read_upload(file):
         def norm_cell(v):
             if pd.isna(v):
                 return ""
-            return re.sub(r"\\s+", "", str(v)).strip()
+            return re.sub(r"\s+", "", str(v)).strip()
 
         # ค้นหาแถวหัวข้อประเภทขยะและแถวหัวข้อจุดทิ้งใน 12 แถวแรก
         waste_row = None
@@ -115,7 +115,7 @@ def read_upload(file):
         for ridx in range(min(12, len(raw))):
             vals = [norm_cell(v) for v in raw.iloc[ridx].tolist()]
             waste_hits = sum(any(k in v for k in ["ขยะพลาสติก", "ขวดน้ำพลาสติก", "ขยะกระดาษ"]) for v in vals)
-            location_hits = sum(any(k in v for k in ["โรงอาหาร", "หน้าอาคาร", "ร้านค้า"]) for v in vals)
+            location_hits = sum(any(k in v for k in ["โรงอาหาร", "หน้าอาคาร", "ร้านค้า", "ร้านสวัสดิการ"]) for v in vals)
             if waste_hits >= 2 and waste_row is None:
                 waste_row = ridx
             if location_hits >= 2 and location_row is None:
@@ -139,7 +139,7 @@ def read_upload(file):
                     waste = next((w for w in WASTES if norm_cell(w) in waste_name), None)
                     location = next((loc for loc in LOCATIONS if norm_cell(loc) in loc_name or
                                      (loc == "หน้าอาคารคลองเขม้า" and "หน้าอาคาร" in loc_name) or
-                                     (loc == "ร้านค้าสวัสดิการ" and "ร้านค้า" in loc_name)), None)
+                                     (loc == "ร้านค้าสวัสดิการ" and ("ร้านค้า" in loc_name or "ร้านสวัสดิการ" in loc_name))), None)
                     if waste is None or location is None:
                         continue
                     amount = pd.to_numeric(
