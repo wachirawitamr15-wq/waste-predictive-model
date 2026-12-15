@@ -1,498 +1,311 @@
 import io
-import pandas as pd
+import re
+from datetime import date
+
 import numpy as np
+import pandas as pd
 import plotly.express as px
 import streamlit as st
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error
 
-try:
-    import pdfplumber
-except Exception:
-    pdfplumber = None
-
-try:
-    from PIL import Image
-    import pytesseract
-    OCR_OK = True
-except Exception:
-    Image = None
-    pytesseract = None
-    OCR_OK = False
-
-try:
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
-    PDF_OK = True
-except Exception:
-    PDF_OK = False
-
-st.set_page_config(page_title="Waste Predictive Model", page_icon="♻️", layout="wide")
+# ------------------------------------------------------------
+# Waste Predictive Model - single-file Streamlit application
+# ------------------------------------------------------------
+st.set_page_config(
+    page_title="Waste Predictive Model",
+    page_icon="♻️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 LOCATIONS = ["โรงอาหาร", "หน้าอาคารคลองเขม้า", "ร้านค้าสวัสดิการ"]
 WASTES = ["ขยะพลาสติก", "ขวดน้ำพลาสติก", "ขยะกระดาษ"]
+COLUMNS = ["ครั้งที่", "วันที่", "จุดทิ้งขยะ", "ประเภทขยะ", "ปริมาณ (กก.)"]
 
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600;700&display=swap');
+html, body, [class*="css"] {font-family:'Kanit',sans-serif;}
+.stApp {background:linear-gradient(135deg,#071b17 0%,#0b2b22 55%,#102f27 100%);color:#f2fff8;}
+section[data-testid="stSidebar"] {background:#09231d;border-right:1px solid #245b46;}
+div[data-testid="stMetric"] {background:#123a2c;border:1px solid #28694d;padding:16px;border-radius:16px;}
+div.stButton>button {border-radius:12px;font-weight:600;}
+h1,h2,h3 {color:#b9f6cf;}
+</style>
+""", unsafe_allow_html=True)
 
-def txt(x):
-    return "" if pd.isna(x) else str(x).strip().lower()
+st.title("♻️ Waste Predictive Model")
+st.caption("ระบบบันทึก วิเคราะห์ และพยากรณ์ปริมาณขยะภายในโรงเรียน")
 
+def empty_data():
+    return pd.DataFrame(columns=COLUMNS)
 
-def find_col(cols, words):
-    for word in words:
-        for col in cols:
-            if txt(word) == txt(col) or txt(word) in txt(col):
-                return col
-    return None
-
-
-def fix_date(value):
-    if pd.isna(value) or str(value).strip() == "":
-        return pd.NaT
-    d = pd.to_datetime(value, errors="coerce", dayfirst=True)
-    if pd.isna(d):
-        return pd.NaT
-    if d.year > 2400:
-        d = d.replace(year=d.year - 543)
-    return d
-
-
-
-def fix_location(value):
-    s = txt(value)
-    if "โรงอาหาร" in s or "canteen" in s:
-        return "โรงอาหาร"
-    if "คลองเขม้า" in s or "หน้าอาคาร" in s:
-        return "หน้าอาคารคลองเขม้า"
-    if "สวัสดิการ" in s or "welfare" in s:
-        return "ร้านค้าสวัสดิการ"
-    return str(value).strip() if s else ""
-
-
-def fix_waste_type(value):
-    s = txt(value)
-    if "plastic" in s or "พลาสติก" in s:
-        return "ขยะพลาสติก"
-    if "ขวด" in s or "bottle" in s:
-        return "ขวดน้ำพลาสติก"
-    if "paper" in s or "กระดาษ" in s:
-        return "ขยะกระดาษ"
-    return str(value).strip() if s else ""
-
-
-def clean_data(df):
-    for c in ["ครั้งที่", "วันที่", "จุดทิ้ง", "ประเภทขยะ", "ปริมาณ (kg)"]:
-        if c not in df.columns:
-            df[c] = np.nan
-    df = df[["ครั้งที่", "วันที่", "จุดทิ้ง", "ประเภทขยะ", "ปริมาณ (kg)"]].copy()
-    df["วันที่"] = df["วันที่"].apply(fix_date)
-    df["จุดทิ้ง"] = df["จุดทิ้ง"].apply(fix_location)
-    df["ประเภทขยะ"] = df["ประเภทขยะ"].apply(fix_waste)
-    df["ปริมาณ (kg)"] = pd.to_numeric(df["ปริมาณ (kg)"], errors="coerce")
-    df = df.dropna(subset=["ปริมาณ (kg)"])
-    df = df[df["จุดทิ้ง"].astype(str).str.len() > 0]
-    df = df[df["ประเภทขยะ"].isin(WASTES)]
-    df["ครั้งที่"] = df["ครั้งที่"].fillna("ไม่ระบุ").astype(str).str.replace(r"\.0$", "", regex=True)
-    return df.reset_index(drop=True)
-
-
-def parse_excel(file):
-    book = pd.ExcelFile(file)
-    all_rows = []
-    date_lookup = {}
-
-    # Read the full wide-format sheet: first row is waste headings,
-    # second row contains the three locations for each waste category.
-    for sheet in book.sheet_names:
-        raw = pd.read_excel(book, sheet_name=sheet, header=None)
-        if sheet.strip().lower() == "sheet1" and raw.shape[1] >= 10:
-            for r in range(2, len(raw)):
-                round_no = raw.iloc[r, 0]
-                if pd.isna(round_no):
-                    continue
-                for c in range(1, min(10, raw.shape[1])):
-                    location = fix_location(raw.iloc[1, c])
-                    waste_index = (c - 1) // 3
-                    if location and waste_index < 3:
-                        quantity = pd.to_numeric(raw.iloc[r, c], errors="coerce")
-                        if pd.notna(quantity):
-                            all_rows.append({
-                                "ครั้งที่": round_no, "วันที่": pd.NaT,
-                                "จุดทิ้ง": location, "ประเภทขยะ": WASTES[waste_index],
-                                "ปริมาณ (kg)": float(quantity)
-                            })
-
-        # Find dates in a second, long-format sheet where available.
-        regular = pd.read_excel(book, sheet_name=sheet)
-        round_col = find_col(regular.columns, ["ครั้งที่", "รอบ", "round"])
-        date_col = find_col(regular.columns, ["วันที่", "date"])
-        if round_col is not None and date_col is not None:
-            temp = regular.copy()
-            temp["_round"] = temp[round_col].ffill()
-            temp["_date"] = temp[date_col].apply(fix_date)
-            for _, row in temp.dropna(subset=["_round", "_date"]).iterrows():
-                date_lookup[str(row["_round"]).replace(".0", "").strip()] = row["_date"]
-
-    if not all_rows:
-        # Fallback for a regular long-format workbook.
-        for sheet in book.sheet_names:
-            frame = pd.read_excel(book, sheet_name=sheet)
-            cols = frame.columns
-            r = find_col(cols, ["ครั้งที่", "รอบ", "round"])
-            d = find_col(cols, ["วันที่", "date"])
-            loc = find_col(cols, ["จุดทิ้ง", "สถานที่", "location"])
-            p = find_col(cols, ["plastic", "พลาสติก"])
-            b = find_col(cols, ["ขวด", "bottle"])
-            pa = find_col(cols, ["กระดาษ", "paper"])
-            if loc is None:
-                continue
-            for _, row in frame.iterrows():
-                location = fix_location(row[loc])
-                if not location:
-                    continue
-                for col, waste in [(p, WASTES[0]), (b, WASTES[1]), (pa, WASTES[2])]:
-                    if col is not None:
-                        q = pd.to_numeric(row[col], errors="coerce")
-                        if pd.notna(q):
-                            all_rows.append({
-                                "ครั้งที่": row[r] if r else "ไม่ระบุ",
-                                "วันที่": fix_date(row[d]) if d else pd.NaT,
-                                "จุดทิ้ง": location, "ประเภทขยะ": waste,
-                                "ปริมาณ (kg)": float(q)
-                            })
-
-    data = clean_data(pd.DataFrame(all_rows))
-    if date_lookup and not data.empty:
-        def map_date(row):
-            key = str(row["ครั้งที่"]).replace(".0", "").strip()
-            return date_lookup.get(key, row["วันที่"])
-        data["วันที่"] = data.apply(map_date, axis=1)
-    return data
-
-
-def parse_csv(file):
-    frame = pd.read_csv(file)
-    cols = frame.columns
-    r = find_col(cols, ["ครั้งที่", "รอบ", "round"])
-    d = find_col(cols, ["วันที่", "date"])
-    loc = find_col(cols, ["จุดทิ้ง", "สถานที่", "location"])
-    p = find_col(cols, ["plastic", "พลาสติก"])
-    b = find_col(cols, ["ขวด", "bottle"])
-    pa = find_col(cols, ["กระดาษ", "paper"])
-    rows = []
-    if loc is None:
-        raise ValueError("ไม่พบคอลัมน์จุดทิ้ง")
-    for _, row in frame.iterrows():
-        for col, waste in [(p, WASTES[0]), (b, WASTES[1]), (pa, WASTES[2])]:
-            if col is not None:
-                q = pd.to_numeric(row[col], errors="coerce")
-                if pd.notna(q):
-                    rows.append({"ครั้งที่": row[r] if r else "ไม่ระบุ",
-                                 "วันที่": fix_date(row[d]) if d else pd.NaT,
-                                 "จุดทิ้ง": row[loc], "ประเภทขยะ": waste,
-                                 "ปริมาณ (kg)": q})
-    return clean_data(pd.DataFrame(rows))
-
-def parse_pdf(file):
-    if pdfplumber is None:
-        raise ValueError("ไม่มี pdfplumber ในระบบ กรุณาเพิ่ม pdfplumber ใน requirements.txt")
-    rows = []
-    with pdfplumber.open(file) as pdf:
-        for page in pdf.pages:
-            for table in page.extract_tables() or []:
-                if not table or len(table) < 2:
-                    continue
-                header = [str(x or "").strip() for x in table[0]]
-                frame = pd.DataFrame(table[1:], columns=header)
-                cols = frame.columns
-                r = find_col(cols, ["ครั้งที่", "รอบ", "round"])
-                d = find_col(cols, ["วันที่", "date"])
-                loc = find_col(cols, ["จุดทิ้ง", "สถานที่", "location"])
-                p = find_col(cols, ["plastic", "พลาสติก"])
-                b = find_col(cols, ["ขวด", "bottle"])
-                pa = find_col(cols, ["กระดาษ", "paper"])
-                if loc is None:
-                    continue
-                for _, row in frame.iterrows():
-                    for col, waste in [(p, WASTES[0]), (b, WASTES[1]), (pa, WASTES[2])]:
-                        if col is not None:
-                            q = pd.to_numeric(row[col], errors="coerce")
-                            if pd.notna(q):
-                                rows.append({"ครั้งที่": row[r] if r else "ไม่ระบุ",
-                                             "วันที่": fix_date(row[d]) if d else pd.NaT,
-                                             "จุดทิ้ง": row[loc], "ประเภทขยะ": waste,
-                                             "ปริมาณ (kg)": q})
-    if not rows:
-        raise ValueError("ไม่พบตารางข้อมูลใน PDF หรือ PDF เป็นภาพสแกน")
-    return clean_data(pd.DataFrame(rows))
-
-
-def parse_image(file):
-    """อ่านข้อความจากภาพตาราง โดยคาดว่าแต่ละแถวมีจุดทิ้งและประเภทขยะอยู่ในแถวเดียวกัน"""
-    if not OCR_OK:
-        raise ValueError("ระบบอ่านภาพยังไม่พร้อม กรุณาตรวจสอบ requirements.txt และ packages.txt")
-
-    image = Image.open(file).convert("RGB")
+def normalize_date(value):
     try:
-        raw_text = pytesseract.image_to_string(image, lang="tha+eng", config="--psm 6")
-    except Exception as exc:
-        raise ValueError("อ่านภาพไม่สำเร็จ กรุณาตรวจสอบว่าติดตั้ง Tesseract ภาษาไทยแล้ว: " + str(exc))
+        d = pd.to_datetime(value, errors="coerce")
+        if pd.isna(d):
+            return date.today().isoformat()
+        if d.year > 2400:
+            d = d.replace(year=d.year - 543)
+        return d.date().isoformat()
+    except Exception:
+        return date.today().isoformat()
 
-    rows = []
-    for line in raw_text.splitlines():
-        line = " ".join(line.split())
-        if not line:
-            continue
-        location = fix_location(line)
-        if location not in LOCATIONS:
-            continue
-
-        # ตรวจประเภทขยะ โดยตรวจคำว่า 'ขวด' ก่อนคำว่า 'พลาสติก'
-        waste = None
-        lower_line = line.lower()
-        if "ขวด" in line or "bottle" in lower_line:
-            waste = WASTES[1]
-        elif "กระดาษ" in line or "paper" in lower_line:
-            waste = WASTES[2]
-        elif "พลาสติก" in line or "plastic" in lower_line:
-            waste = WASTES[0]
-        if waste is None:
-            continue
-
-        numbers = re.findall(r"(?<![A-Za-z])\d+(?:[.,]\d+)?", line)
-        if not numbers:
-            continue
-        quantity = pd.to_numeric(numbers[-1].replace(",", "."), errors="coerce")
-        if pd.isna(quantity):
-            continue
-
-        round_match = re.search(r"(?:ครั้งที่|ครั้ง|รอบ)\s*[:：]?\s*(\d+)", line)
-        round_no = round_match.group(1) if round_match else "ไม่ระบุ"
-        date_match = re.search(r"(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})", line)
-        date_value = fix_date(date_match.group(1)) if date_match else pd.NaT
-        rows.append({
-            "ครั้งที่": round_no, "วันที่": date_value,
-            "จุดทิ้ง": location, "ประเภทขยะ": waste,
-            "ปริมาณ (kg)": float(quantity)
-        })
-
-    if not rows:
-        raise ValueError("อ่านข้อความจากภาพได้ แต่ยังจับคู่จุดทิ้ง ประเภทขยะ และปริมาณไม่ได้ กรุณาใช้ภาพตารางที่ชัดเจน หรือกรอกข้อมูลในเมนู 'บันทึกข้อมูล'")
-    return clean_data(pd.DataFrame(rows)), raw_text
-
-
-def pdf_report(data):
-    if not PDF_OK:
-        raise ValueError("กรุณาเพิ่ม reportlab ใน requirements.txt")
-    buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=landscape(A4))
-    styles = getSampleStyleSheet()
-    font = "Helvetica"
-    for path in ["/usr/share/fonts/truetype/tlwg/Garuda.ttf",
-                 "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf"]:
-        try:
-            pdfmetrics.registerFont(TTFont("ThaiFont", path))
-            font = "ThaiFont"
-            break
-        except Exception:
-            pass
-    style = ParagraphStyle("Thai", parent=styles["BodyText"], fontName=font, fontSize=9, leading=13)
-    title = ParagraphStyle("ThaiTitle", parent=styles["Title"], fontName=font, alignment=1)
-    story = [Paragraph("รายงานวิเคราะห์ปริมาณขยะ", title), Spacer(1, 12)]
-    story.append(Paragraph(
-        f"ปริมาณรวม {data['ปริมาณ (kg)'].sum():,.2f} kg | จำนวน {len(data)} รายการ", style
-    ))
-    summary = data.groupby(["จุดทิ้ง", "ประเภทขยะ"], as_index=False)["ปริมาณ (kg)"].sum()
-    table_data = [["จุดทิ้ง", "ประเภทขยะ", "ปริมาณรวม (kg)"]]
-    for _, x in summary.iterrows():
-        table_data.append([x["จุดทิ้ง"], x["ประเภทขยะ"], f"{x['ปริมาณ (kg)']:,.2f}"])
-    table = Table(table_data, repeatRows=1)
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#247A57")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, -1), font),
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("PADDING", (0, 0), (-1, -1), 7),
-    ]))
-    story.append(Spacer(1, 10))
-    story.append(table)
-    doc.build(story)
-    buffer.seek(0)
-    return buffer.getvalue()
-    st.title("♻️ Waste Predictive Model")
-st.caption("ระบบวิเคราะห์และพยากรณ์ปริมาณขยะจากข้อมูลที่นำเข้า")
-
-if "waste_data" not in st.session_state:
-    st.session_state.waste_data = pd.DataFrame()
-
-menu = st.sidebar.radio(
-    "เมนูหลัก",
-    ["Dashboard", "บันทึกข้อมูล", "นำเข้าไฟล์", "วิเคราะห์และพยากรณ์", "คำแนะนำ"]
-)
-st.sidebar.markdown("---")
-st.sidebar.caption("หน่วยปริมาณขยะ: กิโลกรัม (kg)")
-
-data = st.session_state.waste_data
-
-if menu == "นำเข้าไฟล์":
-    st.header("นำเข้าข้อมูล")
-    st.caption("รองรับรูปภาพ JPG/PNG, Excel, CSV และ PDF")
-    uploaded = st.file_uploader(
-        "เลือกรูปภาพหรือตารางข้อมูลขยะ",
-        type=["jpg", "jpeg", "png", "xlsx", "xls", "csv", "pdf"]
+def clean_frame(df):
+    if df is None or df.empty:
+        return empty_data()
+    x = df.copy()
+    aliases = {
+        "รอบ": "ครั้งที่", "ครั้ง": "ครั้งที่", "วันที่บันทึก": "วันที่",
+        "สถานที่": "จุดทิ้งขยะ", "จุดทิ้ง": "จุดทิ้งขยะ",
+        "ชนิดขยะ": "ประเภทขยะ", "ประเภท": "ประเภทขยะ",
+        "น้ำหนัก": "ปริมาณ (กก.)", "ปริมาณ": "ปริมาณ (กก.)",
+        "kg": "ปริมาณ (กก.)", "กิโลกรัม": "ปริมาณ (กก.)"
+    }
+    x.columns = [str(c).strip() for c in x.columns]
+    x = x.rename(columns={c: aliases.get(c.lower(), aliases.get(c, c)) for c in x.columns})
+    if "ประเภทขยะ" not in x.columns:
+        x["ประเภทขยะ"] = "ขยะพลาสติก"
+    if "จุดทิ้งขยะ" not in x.columns:
+        x["จุดทิ้งขยะ"] = LOCATIONS[0]
+    if "ครั้งที่" not in x.columns:
+        x["ครั้งที่"] = np.arange(1, len(x) + 1)
+    if "วันที่" not in x.columns:
+        x["วันที่"] = date.today().isoformat()
+    if "ปริมาณ (กก.)" not in x.columns:
+        candidates = [c for c in x.columns if c not in COLUMNS]
+        if candidates:
+            x["ปริมาณ (กก.)"] = x[candidates[0]]
+        else:
+            x["ปริมาณ (กก.)"] = np.nan
+    x["ครั้งที่"] = pd.to_numeric(x["ครั้งที่"], errors="coerce")
+    x["ปริมาณ (กก.)"] = pd.to_numeric(
+        x["ปริมาณ (กก.)"].astype(str).str.replace(",", "", regex=False)
+        .str.replace("กก.", "", regex=False).str.strip(), errors="coerce"
     )
-    if uploaded is not None:
+    x["วันที่"] = x["วันที่"].apply(normalize_date)
+    x["จุดทิ้งขยะ"] = x["จุดทิ้งขยะ"].astype(str).str.strip()
+    x["ประเภทขยะ"] = x["ประเภทขยะ"].astype(str).str.strip()
+    x = x[x["ปริมาณ (กก.)"].notna() & (x["ปริมาณ (กก.)"] >= 0)]
+    x["ครั้งที่"] = x["ครั้งที่"].fillna(1).astype(int)
+    return x[COLUMNS].reset_index(drop=True)
+
+def read_upload(file):
+    name = file.name.lower()
+    if name.endswith((".xlsx", ".xls")):
+        raw = pd.read_excel(file)
+        return clean_frame(raw), "อ่านไฟล์ Excel แล้ว"
+    if name.endswith(".csv"):
+        raw = pd.read_csv(file)
+        return clean_frame(raw), "อ่านไฟล์ CSV แล้ว"
+    if name.endswith(".pdf"):
         try:
-            filename = uploaded.name.lower()
-            if filename.endswith((".jpg", ".jpeg", ".png")):
-                parsed, ocr_text = parse_image(uploaded)
-                with st.expander("อ่านข้อความที่ระบบตรวจพบจากรูปภาพ"):
-                    st.text(ocr_text if ocr_text.strip() else "ไม่พบข้อความ")
-                st.warning("โปรดตรวจสอบตารางข้อมูลที่อ่านได้ก่อนนำไปใช้ เพราะ OCR อาจอ่านตัวเลขหรือภาษาไทยคลาดเคลื่อนได้")
-            elif filename.endswith((".xlsx", ".xls")):
-                parsed = parse_excel(uploaded)
-            elif filename.endswith(".csv"):
-                parsed = parse_csv(uploaded)
-            else:
-                parsed = parse_pdf(uploaded)
-            if parsed.empty:
-                st.error("ไม่พบข้อมูลที่นำมาใช้วิเคราะห์ได้")
-            else:
-                st.session_state.waste_data = parsed
-                data = parsed
-                st.success(f"นำเข้าข้อมูลสำเร็จ {len(parsed)} รายการ")
-        except Exception as e:
-            st.error(f"อ่านไฟล์ไม่สำเร็จ: {e}")
+            import pdfplumber
+        except Exception:
+            raise ValueError("ยังไม่ได้ติดตั้ง pdfplumber สำหรับอ่าน PDF")
+        frames = []
+        with pdfplumber.open(file) as pdf:
+            for page in pdf.pages:
+                for table in (page.extract_tables() or []):
+                    if table and len(table) > 1:
+                        frames.append(pd.DataFrame(table[1:], columns=table[0]))
+        if not frames:
+            raise ValueError("ไม่พบตารางที่อ่านข้อความได้ใน PDF")
+        return clean_frame(pd.concat(frames, ignore_index=True)), "อ่านข้อความตารางจาก PDF แล้ว"
+    if name.endswith((".png", ".jpg", ".jpeg")):
+        try:
+            from PIL import Image
+            import pytesseract
+        except Exception:
+            raise ValueError("ต้องติดตั้ง Pillow และ pytesseract พร้อม Tesseract OCR ก่อน")
+        image = Image.open(file).convert("RGB")
+        text = pytesseract.image_to_string(image, lang="tha+eng")
+        # OCR text is only a best-effort line parser; it cannot reliably infer merged/grouped headers.
+        rows = []
+        for line in text.splitlines():
+            nums = re.findall(r"\d+(?:[.,]\d+)?", line)
+            loc = next((v for v in LOCATIONS if v in line), None)
+            waste = next((v for v in WASTES if v in line), None)
+            if nums and loc and waste:
+                rows.append({
+                    "ครั้งที่": len(rows) + 1, "วันที่": date.today().isoformat(),
+                    "จุดทิ้งขยะ": loc, "ประเภทขยะ": waste,
+                    "ปริมาณ (กก.)": nums[-1].replace(",", ".")
+                })
+        if not rows:
+            raise ValueError("อ่านข้อความจากภาพได้ แต่ยังจับคู่จุดทิ้ง ประเภทขยะ และปริมาณไม่ได้ กรุณาตรวจรูปแบบตารางหรือกรอกข้อมูลเอง")
+        return clean_frame(pd.DataFrame(rows)), "อ่านข้อความจากภาพเบื้องต้นแล้ว กรุณาตรวจสอบทุกค่า"
+    raise ValueError("รองรับไฟล์ XLSX, XLS, CSV, PDF, PNG, JPG และ JPEG")
 
-    if not data.empty:
-        st.subheader("ตัวอย่างข้อมูลที่ระบบอ่านได้")
-        preview = data.copy()
-        preview["วันที่"] = preview["วันที่"].apply(lambda x: x.strftime("%d/%m/%Y") if pd.notna(x) else "ไม่ระบุ")
-        st.dataframe(preview, use_container_width=True)
-        st.download_button("ดาวน์โหลดข้อมูลที่อ่านได้ (CSV)",
-                           data=data.to_csv(index=False).encode("utf-8-sig"),
-                           file_name="waste_data_cleaned.csv", mime="text/csv")
-        if st.button("ล้างข้อมูลที่นำเข้า"):
-            st.session_state.waste_data = pd.DataFrame()
-            st.rerun()
-    else:
-        st.info("กรุณาเลือกไฟล์ข้อมูลเพื่อเริ่มต้นใช้งาน")
+if "data" not in st.session_state:
+    st.session_state.data = empty_data()
 
-elif menu == "บันทึกข้อมูล":
-    st.header("บันทึกข้อมูลขยะ")
-    with st.form("manual_entry"):
-        round_no = st.text_input("ครั้งที่ / รอบ")
-        date_value = st.date_input("วันที่", value=None)
-        location = st.selectbox("จุดทิ้งขยะ", LOCATIONS)
-        waste = st.selectbox("ประเภทขยะ", WASTES)
-        quantity = st.number_input("ปริมาณ (kg)", min_value=0.0, step=0.1)
-        submitted = st.form_submit_button("บันทึกข้อมูล")
-    if submitted:
-        new_row = pd.DataFrame([{
-            "ครั้งที่": round_no or "ไม่ระบุ",
-            "วันที่": pd.to_datetime(date_value) if date_value else pd.NaT,
-            "จุดทิ้ง": location, "ประเภทขยะ": waste, "ปริมาณ (kg)": quantity
-        }])
-        st.session_state.waste_data = pd.concat([data, new_row], ignore_index=True)
-        st.success("บันทึกข้อมูลแล้ว")
-        st.rerun()
-    if not data.empty:
-        st.subheader("ข้อมูลที่บันทึกไว้")
-        st.dataframe(data, use_container_width=True)
+pages = [
+    "ภาพรวม", "บันทึกข้อมูล", "นำเข้าข้อมูล", "วิเคราะห์และพยากรณ์", "คำแนะนำการจัดการ"
+]
+page = st.sidebar.radio("เมนูหลัก", pages)
+st.sidebar.markdown("---")
+st.sidebar.caption("หน่วยปริมาณขยะ: กิโลกรัม (กก.)")
+st.sidebar.caption(f"ข้อมูลปัจจุบัน {len(st.session_state.data)} รายการ")
 
-elif menu == "Dashboard":
-    st.header("Dashboard ภาพรวม")
-    if data.empty:
-        st.info("ยังไม่มีข้อมูล กรุณาไปที่เมนู 'นำเข้าไฟล์' หรือ 'บันทึกข้อมูล'")
+df = st.session_state.data.copy()
+
+if page == "ภาพรวม":
+    st.header("📊 ภาพรวมข้อมูลขยะ")
+    if df.empty:
+        st.info("ยังไม่มีข้อมูล เริ่มบันทึกหรือนำเข้าไฟล์ได้จากเมนูด้านซ้าย")
     else:
         a, b, c, d = st.columns(4)
-        a.metric("ปริมาณขยะรวม", f"{data['ปริมาณ (kg)'].sum():,.2f} kg")
-        b.metric("จำนวนรายการ", f"{len(data):,}")
-        c.metric("จำนวนจุดทิ้ง", data["จุดทิ้ง"].nunique())
-        d.metric("ประเภทขยะ", data["ประเภทขยะ"].nunique())
-        st.subheader("ปริมาณขยะตามประเภท")
-        by_type = data.groupby("ประเภทขยะ", as_index=False)["ปริมาณ (kg)"].sum()
-        st.plotly_chart(px.bar(by_type, x="ประเภทขยะ", y="ปริมาณ (kg)",
-                               color="ประเภทขยะ", title="ปริมาณขยะแต่ละประเภท (kg)",
-                               text_auto=".2f"), use_container_width=True)
-        st.subheader("ปริมาณขยะตามจุดทิ้ง")
-        by_loc = data.groupby("จุดทิ้ง", as_index=False)["ปริมาณ (kg)"].sum()
-        st.plotly_chart(px.bar(by_loc, x="จุดทิ้ง", y="ปริมาณ (kg)",
-                               color="จุดทิ้ง", title="ปริมาณขยะแต่ละจุดทิ้ง (kg)",
-                               text_auto=".2f"), use_container_width=True)
-        st.subheader("ตารางสรุปจุดทิ้งและประเภทขยะ")
-        pivot = data.pivot_table(index="จุดทิ้ง", columns="ประเภทขยะ",
-                                 values="ปริมาณ (kg)", aggfunc="sum", fill_value=0)
-        st.dataframe(pivot, use_container_width=True)
+        a.metric("ปริมาณขยะรวม", f"{df['ปริมาณ (กก.)'].sum():,.2f} กก.")
+        b.metric("จำนวนรายการ", f"{len(df):,}")
+        c.metric("จุดทิ้งขยะ", df["จุดทิ้งขยะ"].nunique())
+        d.metric("ประเภทขยะ", df["ประเภทขยะ"].nunique())
+        by_waste = df.groupby("ประเภทขยะ", as_index=False)["ปริมาณ (กก.)"].sum()
+        by_loc = df.groupby("จุดทิ้งขยะ", as_index=False)["ปริมาณ (กก.)"].sum()
+        col1, col2 = st.columns(2)
+        with col1:
+            st.subheader("ปริมาณตามประเภทขยะ")
+            st.plotly_chart(px.bar(by_waste, x="ประเภทขยะ", y="ปริมาณ (กก.)",
+                                   color="ประเภทขยะ", text_auto=".2f"), use_container_width=True)
+        with col2:
+            st.subheader("ปริมาณตามจุดทิ้งขยะ")
+            st.plotly_chart(px.bar(by_loc, x="จุดทิ้งขยะ", y="ปริมาณ (กก.)",
+                                   color="จุดทิ้งขยะ", text_auto=".2f"), use_container_width=True)
+        st.subheader("ข้อมูลล่าสุด")
+        st.dataframe(df.sort_values("ครั้งที่", ascending=False), use_container_width=True, hide_index=True)
 
-elif menu == "วิเคราะห์และพยากรณ์":
-    st.header("วิเคราะห์และพยากรณ์")
-    if data.empty:
-        st.info("กรุณานำเข้าข้อมูลก่อน")
+elif page == "บันทึกข้อมูล":
+    st.header("✍️ บันทึกข้อมูลขยะ")
+    with st.form("entry_form", clear_on_submit=True):
+        c1, c2 = st.columns(2)
+        with c1:
+            round_no = st.number_input("ครั้งที่", min_value=1, max_value=10000, value=int(df["ครั้งที่"].max() + 1) if not df.empty else 1)
+            record_date = st.date_input("วันที่", value=date.today())
+            location = st.selectbox("จุดทิ้งขยะ", LOCATIONS)
+        with c2:
+            waste = st.selectbox("ประเภทขยะ", WASTES)
+            amount = st.number_input("ปริมาณ (กก.)", min_value=0.0, value=0.0, step=0.1)
+        submitted = st.form_submit_button("บันทึกข้อมูล", use_container_width=True)
+    if submitted:
+        new = pd.DataFrame([{
+            "ครั้งที่": round_no, "วันที่": record_date.isoformat(),
+            "จุดทิ้งขยะ": location, "ประเภทขยะ": waste, "ปริมาณ (กก.)": amount
+        }])
+        st.session_state.data = pd.concat([df, new], ignore_index=True)
+        st.success("บันทึกข้อมูลเรียบร้อยแล้ว")
+    if not st.session_state.data.empty:
+        st.subheader("จัดการข้อมูล")
+        edited = st.data_editor(st.session_state.data, num_rows="dynamic", use_container_width=True, key="editor")
+        if st.button("บันทึกการแก้ไขตาราง"):
+            st.session_state.data = clean_frame(edited)
+            st.success("ปรับปรุงข้อมูลแล้ว")
+elif page == "นำเข้าข้อมูล":
+    st.header("📥 นำเข้าข้อมูล")
+    st.write("เลือกไฟล์ Excel, CSV, PDF หรือรูปภาพตาราง PNG/JPG")
+    uploaded = st.file_uploader("เลือกไฟล์", type=["xlsx", "xls", "csv", "pdf", "png", "jpg", "jpeg"])
+    mode = st.radio("วิธีนำเข้าข้อมูล", ["เพิ่มต่อจากข้อมูลเดิม", "แทนที่ข้อมูลเดิม"], horizontal=True)
+    if uploaded is not None and st.button("อ่านและแสดงตัวอย่างข้อมูล", type="primary"):
+        try:
+            imported, message = read_upload(uploaded)
+            st.session_state.import_preview = imported
+            st.session_state.import_mode = mode
+            st.success(message)
+        except Exception as exc:
+            st.error(str(exc))
+    if "import_preview" in st.session_state:
+        preview = st.session_state.import_preview
+        st.subheader(f"ตัวอย่างข้อมูลที่อ่านได้ ({len(preview)} รายการ)")
+        st.dataframe(preview, use_container_width=True, hide_index=True)
+        st.warning("โปรดตรวจสอบวันที่ จุดทิ้ง ประเภทขยะ และปริมาณให้ถูกต้องก่อนยืนยัน โดยเฉพาะข้อมูลที่อ่านจากภาพหรือ PDF")
+        if st.button("ยืนยันนำเข้าข้อมูล", type="primary"):
+            if st.session_state.import_mode == "แทนที่ข้อมูลเดิม":
+                st.session_state.data = clean_frame(preview)
+            else:
+                st.session_state.data = clean_frame(pd.concat([st.session_state.data, preview], ignore_index=True))
+            del st.session_state.import_preview
+            st.success("นำเข้าข้อมูลเรียบร้อยแล้ว")
+
+elif page == "วิเคราะห์และพยากรณ์":
+    st.header("🔮 วิเคราะห์และพยากรณ์")
+    if len(df) < 2:
+        st.info("ต้องมีข้อมูลอย่างน้อย 2 รายการจึงจะเริ่มพยากรณ์ได้")
     else:
-        st.subheader("เลือกข้อมูลที่ต้องการวิเคราะห์")
-        loc_choice = st.selectbox("จุดทิ้ง", ["ทั้งหมด"] + sorted(data["จุดทิ้ง"].unique().tolist()))
-        waste_choice = st.selectbox("ประเภทขยะ", ["ทั้งหมด"] + WASTES)
-        selected = data.copy()
-        if loc_choice != "ทั้งหมด":
-            selected = selected[selected["จุดทิ้ง"] == loc_choice]
-        if waste_choice != "ทั้งหมด":
-            selected = selected[selected["ประเภทขยะ"] == waste_choice]
-        st.metric("ปริมาณรวมของข้อมูลที่เลือก", f"{selected['ปริมาณ (kg)'].sum():,.2f} kg")
-        trend = selected.groupby("ครั้งที่", as_index=False)["ปริมาณ (kg)"].sum()
-        trend["_round_num"] = pd.to_numeric(trend["ครั้งที่"], errors="coerce")
-        trend = trend.dropna(subset=["_round_num"]).sort_values("_round_num")
-        if len(trend) >= 2:
+        selected_waste = st.selectbox("เลือกประเภทขยะ", ["ทั้งหมด"] + WASTES)
+        selected_loc = st.selectbox("เลือกจุดทิ้งขยะ", ["ทั้งหมด"] + LOCATIONS)
+        subset = df.copy()
+        if selected_waste != "ทั้งหมด":
+            subset = subset[subset["ประเภทขยะ"] == selected_waste]
+        if selected_loc != "ทั้งหมด":
+            subset = subset[subset["จุดทิ้งขยะ"] == selected_loc]
+        if len(subset) < 2:
+            st.warning("ข้อมูลที่เลือกมีน้อยเกินไปสำหรับการพยากรณ์")
+        else:
+            grouped = subset.groupby("ครั้งที่", as_index=False)["ปริมาณ (กก.)"].mean().sort_values("ครั้งที่")
             model = LinearRegression()
-            X = trend[["_round_num"]]
-            y = trend["ปริมาณ (kg)"]
+            X = grouped[["ครั้งที่"]]
+            y = grouped["ปริมาณ (กก.)"]
             model.fit(X, y)
-            next_round = float(trend["_round_num"].max() + 1)
-            prediction = max(0.0, float(model.predict(pd.DataFrame({"_round_num": [next_round]}))[0]))
-            st.subheader("ผลการพยากรณ์ด้วย Linear Regression")
-            st.metric(f"คาดการณ์รอบที่ {int(next_round)}", f"{prediction:,.2f} kg")
+            next_round = int(grouped["ครั้งที่"].max()) + 1
+            prediction = max(0.0, float(model.predict(pd.DataFrame({"ครั้งที่": [next_round]}))[0]))
             fitted = model.predict(X)
             mae = mean_absolute_error(y, fitted)
-            st.caption(f"ค่า MAE บนข้อมูลชุดที่ใช้ฝึก: {mae:,.2f} kg (เป็นค่าประเมินเบื้องต้น ไม่ใช่ผลทดสอบกับข้อมูลใหม่)")
-            future = pd.DataFrame({"ครั้งที่": trend["ครั้งที่"], "ปริมาณ (kg)": y, "ชนิด": "ข้อมูลจริง"})
-            future_pred = pd.DataFrame({"ครั้งที่": [str(int(next_round))],
-                                        "ปริมาณ (kg)": [prediction], "ชนิด": ["ค่าพยากรณ์"]})
-            chart_data = pd.concat([future, future_pred], ignore_index=True)
-            st.plotly_chart(px.bar(chart_data, x="ครั้งที่", y="ปริมาณ (kg)", color="ชนิด",
-                                   barmode="group", title="ปริมาณจริงและค่าพยากรณ์"),
-             use_container_width=True)
-        else:
-            st.warning("ต้องมีข้อมูลอย่างน้อย 2 รอบที่ระบุเลขรอบเป็นตัวเลข จึงจะพยากรณ์ได้")
-        st.subheader("ข้อมูลที่นำมาวิเคราะห์")
-        st.dataframe(selected, use_container_width=True)
+            a, b, c = st.columns(3)
+            a.metric("คาดการณ์ครั้งถัดไป", f"{prediction:.2f} กก.")
+            b.metric("ค่าคลาดเคลื่อนเฉลี่ย (MAE)", f"{mae:.2f} กก.")
+            c.metric("จำนวนรอบที่ใช้", f"{len(grouped)}")
+            future = pd.DataFrame({"ครั้งที่": [next_round], "ปริมาณ (กก.)": [prediction], "ประเภท": ["ค่าพยากรณ์"]})
+            hist = grouped.copy()
+            hist["ประเภท"] = "ข้อมูลจริง"
+            chart = pd.concat([hist, future], ignore_index=True)
+            st.plotly_chart(px.line(chart, x="ครั้งที่", y="ปริมาณ (กก.)", color="ประเภท",
+                                    markers=True, title="แนวโน้มและค่าพยากรณ์"), use_container_width=True)
+            st.caption("การพยากรณ์ใช้ Linear Regression จากข้อมูลที่มี ผลเป็นค่าประมาณ ไม่ใช่ค่าที่รับประกัน")
 
-elif menu == "คำแนะนำ":
-    st.header("คำแนะนำในการจัดการขยะ")
-    st.markdown("""
-    - **ขยะพลาสติก:** ลดการใช้พลาสติกแบบใช้ครั้งเดียว และแยกขยะเพื่อส่งรีไซเคิล
-    - **ขวดน้ำพลาสติก:** เทน้ำออกและแยกขวดออกจากขยะทั่วไปก่อนนำไปรีไซเคิล
-    - **ขยะกระดาษ:** แยกกระดาษที่สะอาดและแห้งออกจากเศษอาหารหรือวัสดุเปียก
-    - **จุดทิ้งขยะ:** ตรวจสอบจุดที่มีปริมาณขยะสูง แล้ววางถังแยกประเภทให้เหมาะสม
-    """)
-    if not data.empty:
-        totals = data.groupby("จุดทิ้ง")["ปริมาณ (kg)"].sum().sort_values(ascending=False)
-        st.write(f"จุดทิ้งที่มีปริมาณขยะรวมสูงสุดจากข้อมูลปัจจุบันคือ **{totals.index[0]}** ({totals.iloc[0]:,.2f} kg)")
+else:
+    st.header("🌱 คำแนะนำการจัดการขยะ")
+    tips = {
+        "ขยะพลาสติก": ["ลดการใช้พลาสติกแบบใช้ครั้งเดียว", "แยกพลาสติกที่สะอาดเพื่อส่งรีไซเคิล", "ส่งเสริมการใช้ภาชนะส่วนตัว"],
+        "ขวดน้ำพลาสติก": ["เทน้ำออกและบีบขวดก่อนทิ้ง", "แยกฝาขวดและฉลากตามแนวทางของโรงเรียน", "จัดจุดรับคืนขวดเพื่อรีไซเคิล"],
+        "ขยะกระดาษ": ["ใช้กระดาษให้ครบทั้งสองหน้า", "แยกกระดาษแห้งออกจากขยะเปียก", "รวบรวมกระดาษเพื่อนำกลับมาใช้หรือรีไซเคิล"]
+    }
+    for waste, items in tips.items():
+        with st.expander(waste, expanded=True):
+            for tip in items:
+                st.markdown(f"- {tip}")
+    if not df.empty:
+        st.subheader("ข้อสังเกตจากข้อมูล")
+        totals = df.groupby("ประเภทขยะ")["ปริมาณ (กก.)"].sum().sort_values(ascending=False)
+        st.write(f"ประเภทขยะที่มีปริมาณรวมสูงสุดคือ **{totals.index[0]}** ({totals.iloc[0]:,.2f} กก.)")
 
-# PDF export is available from any menu after data is loaded.
-if not data.empty:
-    st.sidebar.markdown("---")
-    st.sidebar.subheader("ส่งออกรายงาน")
+st.sidebar.markdown("---")
+st.sidebar.subheader("📤 ส่งออกข้อมูล")
+if not st.session_state.data.empty:
+    csv_bytes = st.session_state.data.to_csv(index=False).encode("utf-8-sig")
+    st.sidebar.download_button("ดาวน์โหลด CSV", csv_bytes, "waste_data.csv", "text/csv", use_container_width=True)
     try:
-        pdf_bytes = pdf_report(data)
-        st.sidebar.download_button("ดาวน์โหลดรายงาน PDF", data=pdf_bytes,
-                                    file_name="waste_report.pdf", mime="application/pdf")
-    except Exception as e:
-        st.sidebar.caption(f"PDF: {e}")
-    st.sidebar.download_button("ดาวน์โหลดข้อมูล CSV",
-                               data=data.to_csv(index=False).encode("utf-8-sig"),
-                               file_name="waste_data.csv", mime="text/csv")
-
-    
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+        from reportlab.lib.styles import getSampleStyleSheet
+        pdf_buffer = io.BytesIO()
+        doc = SimpleDocTemplate(pdf_buffer, pagesize=landscape(A4))
+        styles = getSampleStyleSheet()
+        content = [Paragraph("Waste Predictive Model - Report", styles["Title"]), Spacer(1, 12)]
+        table_data = [COLUMNS] + st.session_state.data[COLUMNS].astype(str).values.tolist()
+        table = Table(table_data, repeatRows=1)
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#174b36")),
+            ("TEXTCOLOR", (0,0), (-1,0), colors.white),
+            ("GRID", (0,0), (-1,-1), 0.4, colors.grey),
+            ("ROWBACKGROUNDS", (0,1), (-1,-1), [colors.white, colors.HexColor("#eaf5ee")]),
+            ("FONTSIZE", (0,0), (-1,-1), 8),
+        ]))
+        content.append(table)
+        doc.build(content)
+        st.sidebar.download_button("ดาวน์โหลด PDF", pdf_buffer.getvalue(), "waste_report.pdf", "application/pdf", use_container_width=True)
+    except Exception:
+        st.sidebar.caption("หากส่งออก PDF ไม่ได้ ให้ติดตั้ง reportlab ใน requirements.txt")
+else:
+    st.sidebar.caption("เพิ่มข้อมูลก่อนจึงจะส่งออกได้")
+                                                                                               
