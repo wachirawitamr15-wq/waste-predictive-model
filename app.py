@@ -97,8 +97,76 @@ def clean_frame(df):
 def read_upload(file):
     name = file.name.lower()
     if name.endswith((".xlsx", ".xls")):
-        raw = pd.read_excel(file)
-        return clean_frame(raw), "อ่านไฟล์ Excel แล้ว"
+        # รองรับทั้งตารางแนวยาว (มีคอลัมน์จุดทิ้ง/ประเภทขยะ)
+        # และตารางแนวกว้างที่มีหัวตาราง 2 ชั้นแบบไฟล์ตัวอย่าง
+        raw = pd.read_excel(file, header=None)
+        raw = raw.dropna(how="all")
+        if raw.empty:
+            raise ValueError("ไม่พบข้อมูลในไฟล์ Excel")
+
+        def norm_cell(v):
+            if pd.isna(v):
+                return ""
+            return re.sub(r"\\s+", "", str(v)).strip()
+
+        # ค้นหาแถวหัวข้อประเภทขยะและแถวหัวข้อจุดทิ้งใน 12 แถวแรก
+        waste_row = None
+        location_row = None
+        for ridx in range(min(12, len(raw))):
+            vals = [norm_cell(v) for v in raw.iloc[ridx].tolist()]
+            waste_hits = sum(any(k in v for k in ["ขยะพลาสติก", "ขวดน้ำพลาสติก", "ขยะกระดาษ"]) for v in vals)
+            location_hits = sum(any(k in v for k in ["โรงอาหาร", "หน้าอาคาร", "ร้านค้า"]) for v in vals)
+            if waste_hits >= 2 and waste_row is None:
+                waste_row = ridx
+            if location_hits >= 2 and location_row is None:
+                location_row = ridx
+
+        if waste_row is not None and location_row is not None and waste_row != location_row:
+            # เติมหัวข้อที่ Excel เว้นว่างไว้เพราะมีการ merge cell
+            top = raw.iloc[waste_row].ffill()
+            bottom = raw.iloc[location_row]
+            header_start = min(waste_row, location_row)
+            data_start = max(waste_row, location_row) + 1
+            records = []
+            for ridx in range(data_start, len(raw)):
+                row = raw.iloc[ridx]
+                round_value = pd.to_numeric(row.iloc[0], errors="coerce")
+                if pd.isna(round_value):
+                    continue
+                for cidx in range(1, len(raw.columns)):
+                    waste_name = norm_cell(top.iloc[cidx])
+                    loc_name = norm_cell(bottom.iloc[cidx])
+                    waste = next((w for w in WASTES if norm_cell(w) in waste_name), None)
+                    location = next((loc for loc in LOCATIONS if norm_cell(loc) in loc_name or
+                                     (loc == "หน้าอาคารคลองเขม้า" and "หน้าอาคาร" in loc_name) or
+                                     (loc == "ร้านค้าสวัสดิการ" and "ร้านค้า" in loc_name)), None)
+                    if waste is None or location is None:
+                        continue
+                    amount = pd.to_numeric(
+                        str(row.iloc[cidx]).replace(",", "").replace("กก.", "").strip(),
+                        errors="coerce"
+                    )
+                    if pd.isna(amount):
+                        continue
+                    records.append({
+                        "ครั้งที่": int(round_value),
+                        "วันที่": date.today().isoformat(),
+                        "จุดทิ้งขยะ": location,
+                        "ประเภทขยะ": waste,
+                        "ปริมาณ (กก.)": float(amount)
+                    })
+            if not records:
+                raise ValueError("พบหัวตารางแบบแบ่งกลุ่ม แต่ยังอ่านค่าตัวเลขไม่ได้ กรุณาตรวจสอบตำแหน่งแถวหัวตารางใน Excel")
+            result = clean_frame(pd.DataFrame(records))
+            return result, f"อ่าน Excel แบบหัวตาราง 2 ชั้นได้ {len(result)} รายการ"
+
+        # ทางเลือก: ไฟล์ Excel แบบตารางมาตรฐานที่มีชื่อคอลัมน์ในแถวแรก
+        file.seek(0)
+        flat = pd.read_excel(file)
+        result = clean_frame(flat)
+        if result.empty:
+            raise ValueError("ไม่พบข้อมูลที่มีปริมาณตัวเลขใน Excel")
+        return result, f"อ่านไฟล์ Excel ได้ {len(result)} รายการ"
     if name.endswith(".csv"):
         raw = pd.read_csv(file)
         return clean_frame(raw), "อ่านไฟล์ CSV แล้ว"
