@@ -27,11 +27,14 @@ st.markdown("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600;700&display=swap');
 html, body, [class*="css"] {font-family:'Kanit',sans-serif;}
-.stApp {background:linear-gradient(135deg,#071b17 0%,#0b2b22 55%,#102f27 100%);color:#f2fff8;}
-section[data-testid="stSidebar"] {background:#09231d;border-right:1px solid #245b46;}
-div[data-testid="stMetric"] {background:#123a2c;border:1px solid #28694d;padding:16px;border-radius:16px;}
-div.stButton>button {border-radius:12px;font-weight:600;}
-h1,h2,h3 {color:#b9f6cf;}
+.stApp {background:linear-gradient(135deg,#f7fcf8 0%,#eef8f0 55%,#e8f4eb 100%);color:#203b2d;}
+section[data-testid="stSidebar"] {background:#e4f2e7;border-right:1px solid #c8dfce;}
+section[data-testid="stSidebar"] * {color:#244b35;}
+div[data-testid="stMetric"] {background:#ffffff;border:1px solid #d5e9d9;padding:16px;border-radius:16px;box-shadow:0 2px 10px rgba(36,75,53,.06);}
+.stButton>button {border-radius:12px;font-weight:600;background:#dff1e3;color:#24583a;border:1px solid #b8d9c0;}
+.stButton>button:hover {background:#cce8d2;color:#17472c;border-color:#8fc49b;}
+h1,h2,h3 {color:#286342;}
+[data-testid="stDataFrame"], [data-testid="stTable"] {background:#fff;border-radius:12px;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -115,27 +118,48 @@ def read_upload(file):
         return clean_frame(pd.concat(frames, ignore_index=True)), "อ่านข้อความตารางจาก PDF แล้ว"
     if name.endswith((".png", ".jpg", ".jpeg")):
         try:
-            from PIL import Image
+            from PIL import Image, ImageOps, ImageEnhance
             import pytesseract
         except Exception:
             raise ValueError("ต้องติดตั้ง Pillow และ pytesseract พร้อม Tesseract OCR ก่อน")
         image = Image.open(file).convert("RGB")
-        text = pytesseract.image_to_string(image, lang="tha+eng")
-        # OCR text is only a best-effort line parser; it cannot reliably infer merged/grouped headers.
-        rows = []
-        for line in text.splitlines():
-            nums = re.findall(r"\d+(?:[.,]\d+)?", line)
-            loc = next((v for v in LOCATIONS if v in line), None)
-            waste = next((v for v in WASTES if v in line), None)
-            if nums and loc and waste:
+        # อ่านตัวเลขแยกทีละช่อง สำหรับตาราง 20 รอบ x 9 คอลัมน์ตามภาพตัวอย่าง
+        w, h = image.size
+        x_marks = [0, 142, 296, 445, 606, 751, 903, 1067, 1210, 1377, 1533]
+        x_marks = [round(v / 1536 * w) for v in x_marks]
+        y_top, y_bottom = round(145 / 1131 * h), round(1081 / 1131 * h)
+        y_marks = [round(y_top + (y_bottom-y_top) * i / 20) for i in range(21)]
+        locs = [LOCATIONS[0], LOCATIONS[1], LOCATIONS[2]] * 3
+        wastes = [WASTES[0]] * 3 + [WASTES[1]] * 3 + [WASTES[2]] * 3
+        rows, missing = [], []
+        for r in range(20):
+            for c in range(9):
+                left, right = x_marks[c+1] + 4, x_marks[c+2] - 4
+                top, bottom = y_marks[r] + 3, y_marks[r+1] - 3
+                cell = image.crop((left, top, right, bottom)).convert("L")
+                cell = ImageOps.autocontrast(cell)
+                cell = ImageEnhance.Contrast(cell).enhance(1.5)
+                cell = cell.resize((cell.width * 3, cell.height * 3))
+                raw = pytesseract.image_to_string(
+                    cell, config="--psm 7 -c tessedit_char_whitelist=0123456789.,"
+                ).strip().replace(" ", "")
+                match = re.search(r"\\d+(?:[.,]\\d+)?", raw)
+                if not match:
+                    missing.append((r + 1, c + 1))
+                    continue
                 rows.append({
-                    "ครั้งที่": len(rows) + 1, "วันที่": date.today().isoformat(),
-                    "จุดทิ้งขยะ": loc, "ประเภทขยะ": waste,
-                    "ปริมาณ (กก.)": nums[-1].replace(",", ".")
+                    "ครั้งที่": r + 1,
+                    "วันที่": date.today().isoformat(),
+                    "จุดทิ้งขยะ": locs[c],
+                    "ประเภทขยะ": wastes[c],
+                    "ปริมาณ (กก.)": float(match.group(0).replace(",", "."))
                 })
         if not rows:
-            raise ValueError("อ่านข้อความจากภาพได้ แต่ยังจับคู่จุดทิ้ง ประเภทขยะ และปริมาณไม่ได้ กรุณาตรวจรูปแบบตารางหรือกรอกข้อมูลเอง")
-        return clean_frame(pd.DataFrame(rows)), "อ่านข้อความจากภาพเบื้องต้นแล้ว กรุณาตรวจสอบทุกค่า"
+            raise ValueError("ไม่สามารถอ่านตัวเลขจากช่องตารางได้ กรุณาใช้ภาพที่คมชัดและถ่ายตรงจากด้านหน้า")
+        message = f"อ่านได้ {len(rows)} จาก 180 ช่อง"
+        if missing:
+            message += f" ยังอ่านไม่ชัด {len(missing)} ช่อง"
+        return clean_frame(pd.DataFrame(rows)), message + " กรุณาตรวจสอบข้อมูลก่อนยืนยันนำเข้า"
     raise ValueError("รองรับไฟล์ XLSX, XLS, CSV, PDF, PNG, JPG และ JPEG")
 
 if "data" not in st.session_state:
@@ -200,6 +224,7 @@ elif page == "บันทึกข้อมูล":
         if st.button("บันทึกการแก้ไขตาราง"):
             st.session_state.data = clean_frame(edited)
             st.success("ปรับปรุงข้อมูลแล้ว")
+
 elif page == "นำเข้าข้อมูล":
     st.header("📥 นำเข้าข้อมูล")
     st.write("เลือกไฟล์ Excel, CSV, PDF หรือรูปภาพตาราง PNG/JPG")
@@ -308,4 +333,3 @@ if not st.session_state.data.empty:
         st.sidebar.caption("หากส่งออก PDF ไม่ได้ ให้ติดตั้ง reportlab ใน requirements.txt")
 else:
     st.sidebar.caption("เพิ่มข้อมูลก่อนจึงจะส่งออกได้")
-                                                                                               
